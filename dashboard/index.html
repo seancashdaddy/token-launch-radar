@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true"></div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="tagline">Protocols whose token does not exist yet, ranked by what it could be worth — and how to farm each one before it launches.</p>
+    </div>
+  </div>
+  <div class="masthead-meta" id="masthead-meta"></div>
+</header>
+
+<section class="model-strip" id="model-strip"></section>
+
+<main>
+  <section id="board-view">
+    <div class="controls">
+      <input id="q" type="search" placeholder="Search name or slug…" autocomplete="off">
+      <select id="cat"><option value="">All categories</option></select>
+      <select id="chain"><option value="">All chains</option></select>
+      <select id="mintvl">
+        <option value="0">Any TVL</option>
+        <option value="25000000">TVL ≥ $25M</option>
+        <option value="50000000">TVL ≥ $50M (the floor)</option>
+        <option value="250000000">TVL ≥ $250M</option>
+      </select>
+      <label class="check"><input id="wlonly" type="checkbox"> Watchlist only</label>
+      <button id="live-toggle" type="button">Already trading →</button>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="board">
+        <thead><tr>
+          <th data-sort="rank" class="num">#</th>
+          <th data-sort="name">Protocol</th>
+          <th data-sort="category">Category</th>
+          <th data-sort="tvl_usd" class="num">TVL</th>
+          <th data-sort="change_7d" class="num">7d</th>
+          <th data-sort="age_days" class="num">Age</th>
+          <th data-sort="peer_multiple" class="num">Peer ×</th>
+          <th data-sort="implied_value_usd" class="num">Implied value</th>
+          <th>Farm plan</th>
+        </tr></thead>
+        <tbody id="board-body"></tbody>
+      </table>
+    </div>
+    <section class="method" id="method"></section>
+  </section>
+
+  <section id="detail-view" hidden></section>
+
+  <section id="live-view" hidden>
+    <div class="controls">
+      <button id="board-toggle" type="button">← Back to the radar</button>
+      <span class="count">These protocols already have a token. They are not ranked — the market has priced them. They are here because their market-cap/TVL ratios are what the radar's peer multiples are read from.</span>
+    </div>
+    <div class="table-wrap">
+      <table id="live">
+        <thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">MCap / TVL</th><th class="num">7d</th></tr></thead>
+        <tbody id="live-body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Built from one sealed DefiLlama snapshot; the program that ranks this board reads no network and no other file. Implied value is a model's claim, stated so it can be checked — not a prediction that a token will launch, or when.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

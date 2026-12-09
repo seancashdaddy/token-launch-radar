@@ -1,0 +1,120 @@
+/* Token Launch Radar — a dark instrument panel. One accent (radar teal), one warning colour
+   (amber), tabular numbers everywhere a figure is compared. No framework, no webfont, no network. */
+
+:root {
+  --bg: #0a0e13;
+  --panel: #10161e;
+  --panel-2: #141c26;
+  --line: #223041;
+  --text: #d9e3ee;
+  --muted: #8496ab;
+  --faint: #5b6d82;
+  --teal: #2dd4bf;
+  --teal-dim: #14532d;
+  --amber: #f0b64c;
+  --red: #ef7070;
+  --green: #5fd68a;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+h1 { font-size: 26px; margin: 0; letter-spacing: 0.2px; }
+h2 { font-size: 19px; margin: 0 0 8px; }
+h3 { font-size: 15px; margin: 18px 0 6px; color: var(--teal); text-transform: uppercase; letter-spacing: 0.08em; }
+
+.masthead {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 24px;
+  padding: 22px 28px 14px; border-bottom: 1px solid var(--line);
+}
+.brand { display: flex; gap: 14px; align-items: flex-start; }
+.brand-mark {
+  width: 38px; height: 38px; border-radius: 50%; flex: none; margin-top: 4px;
+  background:
+    radial-gradient(circle at center, var(--teal) 0 2px, transparent 3px),
+    repeating-radial-gradient(circle at center, transparent 0 8px, rgba(45, 212, 191, 0.35) 8px 9px),
+    conic-gradient(from 20deg, rgba(45, 212, 191, 0.5), transparent 90deg);
+  border: 1px solid var(--teal-dim);
+}
+.tagline { margin: 4px 0 0; color: var(--muted); max-width: 640px; }
+.masthead-meta { text-align: right; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.masthead-meta strong { color: var(--text); font-size: 15px; }
+
+.model-strip {
+  display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: baseline;
+  padding: 10px 28px; background: var(--panel); border-bottom: 1px solid var(--line);
+  font-size: 13.5px; color: var(--muted);
+}
+.model-strip .formula { color: var(--text); font-weight: 600; }
+.model-strip b { color: var(--teal); font-weight: 600; }
+
+main { padding: 18px 28px 8px; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.controls input[type="search"], .controls select {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font-size: 14px;
+}
+.controls input[type="search"] { width: 230px; }
+.controls .check { color: var(--muted); font-size: 14px; display: flex; gap: 6px; align-items: center; }
+.controls button {
+  background: transparent; color: var(--teal); border: 1px solid var(--teal-dim);
+  border-radius: 8px; padding: 8px 12px; font-size: 14px; cursor: pointer;
+}
+.controls button:hover { border-color: var(--teal); }
+.controls .count { color: var(--faint); font-size: 13.5px; margin-left: auto; max-width: 720px; }
+
+.table-wrap { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+thead th {
+  background: var(--panel-2); color: var(--muted); text-align: left; font-weight: 600;
+  padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; white-space: nowrap;
+}
+thead th:hover { color: var(--text); }
+thead th.sorted { color: var(--teal); }
+tbody td { padding: 9px 12px; border-bottom: 1px solid #18222e; vertical-align: top; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: #131b25; }
+tbody tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.rank { color: var(--faint); }
+td.name { font-weight: 600; }
+td.name .slug { display: block; font-weight: 400; color: var(--faint); font-size: 12.5px; }
+td .wl { color: var(--amber); font-size: 12px; border: 1px solid #57451c; border-radius: 20px; padding: 0 7px; margin-left: 8px; white-space: nowrap; }
+td.implied { color: var(--teal); font-weight: 700; }
+.pos { color: var(--green); } .neg { color: var(--red); }
+.chains { color: var(--muted); font-size: 13px; }
+.plan-link { color: var(--teal); white-space: nowrap; }
+
+.method { margin: 22px 0 10px; color: var(--muted); font-size: 14px; max-width: 980px; }
+.method h2 { color: var(--text); }
+.method code { color: var(--teal); background: var(--panel-2); padding: 0 5px; border-radius: 4px; }
+.method li { margin-bottom: 5px; }
+
+.detail-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; }
+.detail-head h2 { font-size: 23px; }
+.back { color: var(--teal); cursor: pointer; background: none; border: none; font-size: 15px; padding: 0; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.stat .k { color: var(--faint); font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+.stat .v { font-size: 19px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.stat .s { color: var(--muted); font-size: 12.5px; }
+.factor { margin: 10px 0; }
+.factor .frow { display: flex; justify-content: space-between; font-size: 14px; }
+.factor .frow .fv { font-variant-numeric: tabular-nums; color: var(--teal); font-weight: 600; }
+.factor .bar { height: 8px; background: var(--panel-2); border-radius: 6px; margin-top: 4px; overflow: hidden; }
+.factor .fill { height: 100%; background: var(--teal); border-radius: 6px; }
+.factor .note { color: var(--faint); font-size: 13px; }
+ol.steps { margin: 8px 0 0; padding-left: 22px; max-width: 900px; }
+ol.steps li { margin-bottom: 10px; }
+.detail-cols { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 28px; align-items: start; }
+@media (max-width: 900px) { .detail-cols { grid-template-columns: 1fr; } .masthead { flex-direction: column; } }
+
+footer { padding: 14px 28px 26px; color: var(--faint); font-size: 13px; border-top: 1px solid var(--line); margin-top: 18px; }
