@@ -30,6 +30,10 @@ peer multiples from, kept separate under *Already trading*.
 
 - **Peer multiple** — per category, the median market-cap/TVL of the snapshot's own tokenised
   protocols (winsorised, shrunk toward the global median on small samples).
+- **Size adjustment** — the market pays less per $1 of TVL the bigger a protocol gets: in this
+  snapshot the tokenised protocols in the smallest TVL tercile trade at a median 0.45×, the
+  largest at 0.05×. Each category multiple is scaled by the protocol's own size band (the
+  tokenised set's TVL terciles), clamped so no band can dominate the category reading.
 - **Momentum** — the protocol's 7-day TVL change, clamped, at a modest weight.
 - **Seasoning** — a slow ramp for how long the protocol has run with no token.
 

@@ -14,13 +14,19 @@
 //                           the same kind: the median market-cap/TVL ratio of the snapshot's own
 //                           tokenised protocols in that category, winsorised and shrunk toward the
 //                           global median when the category's sample is small.
+//   sizeAdjustment(band)    the market does not pay one price per $1 of TVL at every size: in this
+//                           snapshot the tokenised protocols in the smallest TVL tercile trade at
+//                           a median ratio near nine times the largest tercile's. A protocol is
+//                           priced against its own size band — the tokenised set's TVL terciles —
+//                           by the band's median ratio over the global median, clamped.
 //   momentum                the protocol's 7-day TVL change, clamped, at a modest weight: growth
 //                           this week is evidence, not proof.
 //   seasoning               how long the protocol has run with no token: a slow ramp from 0.85 to
 //                           1.15 over four years. A protocol that has carried real TVL for years
 //                           without issuing is a different launch from one listed last month.
 //
-//   implied_value_usd = TVL x peerMultiple x momentum x seasoning     (whole dollars, at least 1)
+//   implied_value_usd = TVL x peerMultiple x sizeAdjustment x momentum x seasoning
+//                                                             (whole dollars, at least 1)
 //
 // Tokenised protocols are never ranked: they are shown separately, at the market's own values, and
 // they are what the peer multiples are read from.
@@ -55,6 +61,9 @@ export interface ModelConstants {
   ratio_cap: number;
   /** Shrinkage: a category median counts for n/(n+k) against the global median. */
   shrink_k: number;
+  /** The size adjustment (a band's median ratio over the global) is clamped to this band. */
+  band_adj_floor: number;
+  band_adj_cap: number;
   /** 7-day TVL change is clamped to this band, in per cent. */
   momentum_floor: number;
   momentum_cap: number;
@@ -70,6 +79,8 @@ export const MODEL: ModelConstants = {
   ratio_floor: 0.02,
   ratio_cap: 2.0,
   shrink_k: 6,
+  band_adj_floor: 0.4,
+  band_adj_cap: 2.5,
   momentum_floor: -40,
   momentum_cap: 60,
   momentum_weight: 0.6,
@@ -79,7 +90,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it, so a reader knows which model ranked a row. */
-export const MODEL_VERSION = 'peer-multiple-1';
+export const MODEL_VERSION = 'peer-multiple-2';
 
 /** How many live-token protocols the Already trading view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -99,7 +110,11 @@ export interface BoardRow {
   implied_value_usd: number;
   model: {
     peer_multiple: number;
+    category_multiple: number;
     peer_sample: number;
+    size_band: number;
+    band_adjustment: number;
+    band_sample: number;
     momentum_multiplier: number;
     seasoning_multiplier: number;
   };
@@ -120,7 +135,11 @@ export interface RadarRow {
   on_watchlist: boolean;
   implied_value_usd: number;
   peer_multiple: number;
+  category_multiple: number;
   peer_sample: number;
+  size_band: number;
+  band_adjustment: number;
+  band_sample: number;
   momentum_multiplier: number;
   seasoning_multiplier: number;
   farm_steps: string[];
@@ -150,6 +169,13 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   global_multiple: number;
+  /** The size bands the peer multiples are adjusted by: the tokenised set's own TVL terciles. */
+  size_bands: {
+    edges_usd: [number, number];
+    medians: [number, number, number];
+    adjustments: [number, number, number];
+    samples: [number, number, number];
+  };
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -229,21 +255,35 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/** What the market pays per $1 of TVL, per category and overall, read from the snapshot itself. */
+/** What the market pays per $1 of TVL, per category, per size band and overall, read from the snapshot itself. */
 export interface PeerMultiples {
   global: number;
   byCategory: Map<string, { multiple: number; sample: number }>;
+  /** Median ratio per TVL tercile of the tokenised set, and each band's adjustment over the global. */
+  bands: {
+    edges: [number, number];
+    medians: [number, number, number];
+    adjustments: [number, number, number];
+    samples: [number, number, number];
+  };
+}
+
+/** Which of the tokenised set's three TVL bands a TVL falls in: 1 small, 2 mid, 3 large. */
+export function sizeBand(tvl: number, edges: [number, number]): 1 | 2 | 3 {
+  return tvl <= edges[0] ? 1 : tvl <= edges[1] ? 2 : 3;
 }
 
 /** Build the peer multiples from every tokenised protocol in the snapshot. */
 export function peerMultiples(snapshot: Snapshot, model: ModelConstants = MODEL): PeerMultiples {
   const clampRatio = (r: number) => Math.min(model.ratio_cap, Math.max(model.ratio_floor, r));
   const all: number[] = [];
+  const pairs: { tvl: number; ratio: number }[] = [];
   const perCategory = new Map<string, number[]>();
   for (const p of snapshot.protocols) {
     if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
     const ratio = clampRatio(p.mcap_usd / p.tvl_usd);
     all.push(ratio);
+    pairs.push({ tvl: p.tvl_usd, ratio });
     if (p.category !== null) {
       const list = perCategory.get(p.category) ?? [];
       list.push(ratio);
@@ -257,19 +297,56 @@ export function peerMultiples(snapshot: Snapshot, model: ModelConstants = MODEL)
     const shrunk = (n * median(ratios) + model.shrink_k * global) / (n + model.shrink_k);
     byCategory.set(category, { multiple: shrunk, sample: n });
   }
-  return { global, byCategory };
+  // The size bands: the tokenised set's own TVL terciles. The market's per-$1 price falls steeply
+  // with size in this snapshot, so a protocol is adjusted by the band its TVL falls in: the band's
+  // median ratio over the global median, clamped so no band can dominate the category reading.
+  let bands: PeerMultiples['bands'] = { edges: [0, 0], medians: [global, global, global], adjustments: [1, 1, 1], samples: [0, 0, 0] };
+  if (pairs.length > 0) {
+    const sorted = [...pairs].sort((a, b) => a.tvl - b.tvl);
+    const edges: [number, number] = [
+      sorted[Math.floor(sorted.length / 3)]!.tvl,
+      sorted[Math.floor((2 * sorted.length) / 3)]!.tvl,
+    ];
+    const inBand: number[][] = [[], [], []];
+    for (const pair of pairs) inBand[sizeBand(pair.tvl, edges) - 1]!.push(pair.ratio);
+    const medians = inBand.map((rs) => (rs.length > 0 ? median(rs) : global)) as [number, number, number];
+    const clampAdj = (a: number) => Math.min(model.band_adj_cap, Math.max(model.band_adj_floor, a));
+    bands = {
+      edges,
+      medians,
+      adjustments: medians.map((m) => clampAdj(m / global)) as [number, number, number],
+      samples: inBand.map((rs) => rs.length) as [number, number, number],
+    };
+  }
+  return { global, byCategory, bands };
 }
 
-/** The three factors and the implied value one protocol gets under the model. */
+/** The factors and the implied value one protocol gets under the model. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   peers: PeerMultiples,
   model: ModelConstants = MODEL,
-): { implied: number; peerMultiple: number; peerSample: number; momentumMult: number; seasoningMult: number; age: number | null } {
+): {
+  implied: number;
+  peerMultiple: number;
+  categoryMultiple: number;
+  peerSample: number;
+  band: 1 | 2 | 3;
+  bandAdj: number;
+  bandSample: number;
+  momentumMult: number;
+  seasoningMult: number;
+  age: number | null;
+} {
   const peer = protocol.category !== null ? peers.byCategory.get(protocol.category) : undefined;
-  const peerMultiple = peer?.multiple ?? peers.global;
+  const categoryMultiple = peer?.multiple ?? peers.global;
   const peerSample = peer?.sample ?? 0;
+  const band = sizeBand(protocol.tvl_usd, peers.bands.edges);
+  const bandAdj = peers.bands.adjustments[band - 1]!;
+  const bandSample = peers.bands.samples[band - 1]!;
+  const clampRatio = (r: number) => Math.min(model.ratio_cap, Math.max(model.ratio_floor, r));
+  const peerMultiple = clampRatio(categoryMultiple * bandAdj);
   const rawChange = protocol.change_7d ?? 0;
   const clamped = Math.min(model.momentum_cap, Math.max(model.momentum_floor, rawChange));
   const momentumMult = protocol.change_7d === null ? 1 : 1 + (clamped / 100) * model.momentum_weight;
@@ -279,7 +356,7 @@ export function impliedValue(
       ? 1
       : model.seasoning_base + (Math.min(age, model.seasoning_days) / model.seasoning_days) * model.seasoning_range;
   const implied = Math.max(1, Math.round(protocol.tvl_usd * peerMultiple * momentumMult * seasoningMult));
-  return { implied, peerMultiple, peerSample, momentumMult, seasoningMult, age };
+  return { implied, peerMultiple, categoryMultiple, peerSample, band, bandAdj, bandSample, momentumMult, seasoningMult, age };
 }
 
 /** A working-capital tier for a farm plan, from the protocol's own TVL. */
@@ -317,6 +394,7 @@ export function farmPlan(p: SnapshotProtocol): string[] {
         record,
         exit,
       ];
+    case 'Collateral Markets':
     case 'Lending':
       return [
         setup,
@@ -326,6 +404,7 @@ export function farmPlan(p: SnapshotProtocol): string[] {
         record,
         exit,
       ];
+    case 'Interest Rate Derivatives':
     case 'Derivatives':
       return [
         setup,
@@ -345,6 +424,7 @@ export function farmPlan(p: SnapshotProtocol): string[] {
         record,
         exit,
       ];
+    case 'CDP Manager':
     case 'CDP':
       return [
         setup,
@@ -388,6 +468,161 @@ export function farmPlan(p: SnapshotProtocol): string[] {
         `Bridge ${budget} to ${p.name} in week 1 and keep a balance there for ${weeks}: a chain's own launch counts wallets that hold and transact natively, not wallets that bridge in and out in a day. Bridge fees run $1-$15 depending on the route.`,
         `Use two or three of the chain's native applications every week - a swap, a lending deposit, a name or NFT mint - at $20-$100 a time, so your address builds a real on-chain history on ${p.name}. About 30 minutes a week, a few dollars of gas.`,
         `Pay gas, stake or provide liquidity only in amounts you can leave for the whole ${weeks}; small and steady beats large and brief on a young chain's records.`,
+        record,
+        exit,
+      ];
+    case 'Staking Pool':
+      return [
+        setup,
+        `Stake ${budget} of the chain's native token through ${p.name} on ${chainA} and leave it staked for the full ${weeks}; staking is one transaction, about $0.30-$3 of gas on a layer-2 and $4-$20 on mainnet, and the staking yield is your carry while you wait. Twenty minutes to set up.`,
+        `Claim staking rewards weekly and restake them rather than selling: a claim-and-restake history marks a long-term staker, and compounding adds a few per cent over ${weeks}. Five minutes a week, small gas per claim.`,
+        `Do not unstake inside the unbonding window to chase a rate elsewhere: an interrupted stake reads as mercenary, and the unbonding days are dead time either way. If the pool adds a second asset or a ${chainB ?? 'second'} chain, split a quarter of the stake there at week 3.`,
+        record,
+        exit,
+      ];
+    case 'Restaking':
+      return [
+        setup,
+        `Restake ${budget} of ETH or a major liquid staking token through ${p.name} on ${chainA} and hold the position for the full ${weeks}: one approval plus one deposit, about $1-$6 of gas on a layer-2 and $10-$35 on mainnet. Thirty minutes, most of it reading the operator and service terms before you sign.`,
+        `Choose the conservative operator or strategy ${p.name} offers, not the highest advertised yield: restaking adds slashing risk on top of staking, and a farming position that gets slashed loses more than any launch is likely to repay. Keep the deposit in one strategy so the record is legible.`,
+        `Claim any points, rewards or distributions ${p.name} issues weekly and keep the receipts in your log; where it lets you, also hold a small balance on ${chainB ?? chainA} so the wallet reads as a user of the network, not a single deposit. Five minutes a week.`,
+        record,
+        exit,
+      ];
+    case 'Liquidity Manager':
+      return [
+        setup,
+        `Deposit ${budget} into an actively managed liquidity vault on ${p.name} on ${chainA} and leave it for the full ${weeks}; the manager rebalances the range, so your cost is the deposit gas, about $0.30-$3 on a layer-2, plus the vault's management fee, which comes out of yield rather than pocket.`,
+        `Pick the vault on the deepest pair ${p.name} runs, not the one advertising the highest APR: managed ranges on thin pairs bleed to impermanent loss, and a launch record built on a drained vault is worth little. Check the vault's reported range and fees monthly, 10 minutes.`,
+        `At week 3, add a second deposit of ${money(tier.low)} to a different ${p.name} vault${chainB ? ` on ${chainB}` : ''}, so your history covers two managed strategies rather than one. One more deposit fee, same gas as the first.`,
+        record,
+        exit,
+      ];
+    case 'Prediction Market':
+      return [
+        setup,
+        `Trade small positions on ${p.name}'s most liquid markets twice a week for ${weeks}: $25-$100 a position on ${chainA}, taken on both sides of different questions over the run, and held to settlement at least half the time. The record that matters is settled trades across many markets, not one large bet. Budget $40-$100 for spread and losses.`,
+        `Keep a note of why you took each side, in your log: a wallet whose trades read as opinions rather than coin flips is the user a prediction market wants to keep at a launch, and the notes cost you two minutes a trade.`,
+        `Withdraw winnings to the same wallet rather than cashing out mid-run, and let your settled volume accumulate for the whole ${weeks}; volume tiers are the measure these launches most often reward, and churning the same dollars in circles is visible and discounted.`,
+        record,
+        exit,
+      ];
+    case 'Farm':
+      return [
+        setup,
+        `Deposit ${budget} into ${p.name}'s flagship farm on ${chainA} and leave it for the full ${weeks}: the deposit is an LP token or a single asset depending on the farm, one or two transactions, about $0.50-$4 of gas on a layer-2. The farm's own emissions are your carry while you wait.`,
+        `Harvest and re-deposit the rewards once a week rather than selling them: a compounding history shows a farmer who stayed, and it adds a few per cent over ${weeks}. Ten minutes a week, small gas per harvest.`,
+        `Watch the farm's emission schedule in your log: when emissions to your pool are cut by more than half, or a newer farm on ${p.name} opens with the volume moving to it, migrate the position once rather than riding a dying pool to zero. One withdrawal and one deposit.`,
+        record,
+        exit,
+      ];
+    case 'Leveraged Farming':
+      return [
+        setup,
+        `Open a small leveraged position on ${p.name} at no more than 2x: supply ${budget} on ${chainA} and let the protocol borrow against it, keeping the position's health in the safest third the interface shows. Setup is two or three transactions, about $1-$6 of gas on a layer-2. Thirty minutes, done slowly.`,
+        `Check the position's health every day, 2 minutes, and set an alert at a 20% fall in the collateral asset: leveraged farming rewards the wallets that stayed solvent for ${weeks}, and one liquidation erases the record and part of the capital with it.`,
+        `Close and reopen the position once, cleanly, at the halfway mark if rates move against you, rather than topping up a losing leverage loop: a repaid loan in your history reads better than a rescued one. Interest on a small position costs a few dollars a week.`,
+        record,
+        exit,
+      ];
+    case 'Indexes':
+      return [
+        setup,
+        `Buy ${money(tier.low)} of ${p.name}'s main index token on ${chainA} in week 1 and hold it for the full ${weeks}; one swap, about $0.50-$4 of gas on a layer-2 and $5-$25 on mainnet. An index position is the simplest record there is: capital committed, unmoved.`,
+        `Add ${money(Math.round(tier.low / 2))} more every 2 weeks on a fixed day, whatever the price has done: a ladder of dated buys is a saver's record, and index launches reward holders by balance history, not by timing. Two minutes per buy.`,
+        `Hold the index token in the wallet itself, not lent out or staked elsewhere, for the whole run: an unmoved balance is the one signal an index launch can read without trusting anyone's accounting. Check the index's composition monthly, 10 minutes.`,
+        record,
+        exit,
+      ];
+    case 'Payments':
+      return [
+        setup,
+        `Route real payments through ${p.name} for ${weeks}: pay two or three actual bills or transfers a week of $20-$200 on ${chainA}, and keep a working balance of ${budget} in the account rather than sweeping it empty after each payment. Fees are the product's own, usually under 1%.`,
+        `Receive through it as well as send, at least twice a month - a refund, a payment from a friend, a payout - so the account shows two-way use: payment launches reward accounts that look like someone's money life, not a turnstile. No extra cost beyond the product's fees.`,
+        `Keep the same account and wallet for the whole run and turn on every statement or history export ${p.name} offers: ${weeks} of unbroken, exportable payment history is exactly the record a launch allocation can verify. Ten minutes a month.`,
+        record,
+        exit,
+      ];
+    case 'Insurance':
+      return [
+        setup,
+        `Buy a small cover through ${p.name} on a position you actually hold - a lending deposit or LP position of ${money(tier.low)} or more on ${chainA} - for a term that covers your ${weeks}: premiums on small covers run about 2-4% of the sum covered per year, so a few dollars a month. Thirty minutes, mostly reading what is and is not covered.`,
+        `If ${p.name} lets members underwrite, place ${money(tier.low)} in a diversified cover pool as well and leave it for the full run: underwriting history plus a held cover is the fullest record an insurance protocol keeps. One deposit, gas as a normal deposit.`,
+        `Renew the cover once if it lapses mid-run rather than letting it expire: an unbroken cover record reads as a customer, a lapsed one as a tourist. Set a reminder a week before expiry.`,
+        record,
+        exit,
+      ];
+    case 'Uncollateralized Lending':
+      return [
+        setup,
+        `Lend ${budget} through ${p.name} split across at least three separate pools or borrowers on ${chainA}, never all to one name: uncollateralised lending pays for judgement, and one default should cost you a third of the position, not all of it. Each lend is one deposit, about $0.30-$3 of gas on a layer-2.`,
+        `Read each borrower's history ${p.name} publishes before lending, and write the reason in your log: a launch in this category rewards lenders whose record shows selection, and the log is your proof the choices were considered. Twenty minutes per lend.`,
+        `Re-lend each repayment straight into a new pool for the whole ${weeks} rather than withdrawing: a rolling book of repaid loans is the strongest history this kind of protocol can show at a launch. Five minutes per roll.`,
+        record,
+        exit,
+      ];
+    case 'CeDeFi':
+      return [
+        setup,
+        `Deposit ${budget} into ${p.name}'s simplest earn product on ${chainA} and hold it for the full ${weeks}; setup is one deposit plus the platform's own onboarding checks, which take 10-30 minutes and cost nothing. Read the custody and withdrawal terms before depositing, and keep a copy in your log.`,
+        `Keep withdrawals rare and small during the run - one test withdrawal of ${money(Math.round(tier.low / 4))} in week 1 to prove the exit works, then nothing: a balance that stays is the usage record, and a proven exit is your protection. Any withdrawal fee is the platform's own.`,
+        `Check the platform's published rates and terms monthly against two alternatives, and note them: if ${p.name}'s terms quietly worsen or its reporting stops, that is your signal to leave at the next window rather than at a crisis. Ten minutes a month.`,
+        record,
+        exit,
+      ];
+    case 'Stablecoin Wrapper':
+    case 'Dual-Token Stablecoin':
+      return [
+        setup,
+        `Mint or buy ${budget} of ${p.name}'s stablecoin on ${chainA} and hold it for the full ${weeks}: minting is one deposit of collateral plus one mint, about $1-$6 of gas on a layer-2 and $10-$35 on mainnet; buying on a DEX costs one swap. Thirty minutes to set up.`,
+        `Use the stablecoin as money, not just a balance: supply part of it to a lending market or a stable pool it trades in, and make two or three real payments or swaps with it a month, so the wallet shows the coin circulating. A few dollars of gas over the run.`,
+        `Check the peg weekly in your log - the coin's market price against $1 - and note any day it strays more than 1%: a holder who stayed through a wobble is a record a stablecoin launch can read, and a break past 3% is your signal to swap out within a day. Two minutes a week.`,
+        record,
+        exit,
+      ];
+    case 'Cross Chain Bridge':
+      return [
+        setup,
+        `Bridge small amounts through ${p.name} every week for ${weeks}: $50-$300 a trip between ${chainA} and ${chainB ?? 'one other chain it serves'}, in both directions over the run. Bridge fees run about $1-$15 a trip depending on the route, plus source-chain gas. Fifteen minutes a trip.`,
+        `Leave a working balance of ${money(tier.low)} or more sitting on the far chain after each trip rather than bridging everything straight back: wallets that live on both sides of a bridge are the users its launch counts, and round-trippers are discounted. No extra cost.`,
+        `Vary the routes over the run - use each of ${p.name}'s main corridors at least twice - and keep the bridge receipts in your log: breadth of routes is a record only a real user accumulates. Same weekly time.`,
+        record,
+        exit,
+      ];
+    case 'OTC Marketplace':
+      return [
+        setup,
+        `Complete ${p.name}'s onboarding and make your first small trade of ${money(tier.low)} or more on ${chainA} in week 1: OTC desks settle in larger clips than exchanges, so start at the smallest size the desk allows. Onboarding takes 20-40 minutes; the trade itself carries the desk's spread, usually 0.5-2%.`,
+        `Trade once every 2 weeks for the whole ${weeks}, alternating buy and sell where your own book allows, so the desk's record shows a returning counterparty rather than a single test trade. Keep each trade near the same size; consistency reads as a client, size spikes as an event.`,
+        `Answer the desk's messages and settle inside its stated window every time: on OTC venues the operations record - fast settlement, no failed trades - is part of what a launch can reward, and it costs you only attention.`,
+        record,
+        exit,
+      ];
+    case 'Governance Incentives':
+      return [
+        setup,
+        `Take part in ${p.name}'s incentive programs from week 1: complete the onboarding or registration it asks for and make the qualifying deposit or action of ${money(tier.low)} or more on ${chainA}. Registration is usually free; the qualifying action costs its normal gas, about $0.30-$3 on a layer-2.`,
+        `Vote in every governance vote ${p.name} holds during the ${weeks}, and write one line in your log on why you voted as you did: a full voting record with reasons is the cheapest credible signal in this category, and it takes five minutes a vote.`,
+        `Claim each incentive round's rewards as they land and restake or hold them in the same wallet rather than selling on the day: programs weight wallets that stayed in the program, and your claim history is the proof. Five minutes per claim.`,
+        record,
+        exit,
+      ];
+    case 'Crypto Card Issuer':
+      return [
+        setup,
+        `Order ${p.name}'s card and complete its identity checks in week 1 - card issuers gate accounts behind them - then load ${budget} onto the account on ${chainA} or by transfer. The checks take 10-30 minutes; any card fee is the issuer's own, shown before you commit.`,
+        `Route ordinary spending through the card for the full ${weeks} - groceries, subscriptions, travel you would pay for anyway - so the account builds a real transaction history at no extra cost beyond your normal spend. Aim for several transactions a week, however small.`,
+        `Keep the loaded balance topped up rather than letting it sit at zero between spends: card launches count active, funded accounts, and a balance that is always empty reads as a dormant one. One transfer a month, a few minutes.`,
+        record,
+        exit,
+      ];
+    case 'Anchor BTC':
+    case 'Decentralized BTC':
+      return [
+        setup,
+        `Deposit ${budget} worth of BTC through ${p.name} on ${chainA} and hold the BTC-backed asset it issues for the full ${weeks}: the deposit is one transfer plus one mint or wrap, with the bridge or mint fee the product charges, usually 0.1-0.5% plus chain gas. Thirty minutes, done carefully - BTC transfers do not reverse.`,
+        `Put part of the issued asset to work in one venue ${p.name} links to - a lending market or a BTC pool - and leave the rest unmoved in the wallet: a holder who also uses the asset is the record a BTC launch can verify on both chains. One extra deposit, a few dollars of gas.`,
+        `Check the product's published backing or reserve attestations monthly and note them in your log: with a BTC wrapper your real risk is the custodian or bridge, and a missed attestation is the earliest warning you will get. Ten minutes a month.`,
         record,
         exit,
       ];
@@ -441,7 +676,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     implied_value_usd: s.implied,
     model: {
       peer_multiple: Number(s.peerMultiple.toFixed(4)),
+      category_multiple: Number(s.categoryMultiple.toFixed(4)),
       peer_sample: s.peerSample,
+      size_band: s.band,
+      band_adjustment: Number(s.bandAdj.toFixed(4)),
+      band_sample: s.bandSample,
       momentum_multiplier: Number(s.momentumMult.toFixed(4)),
       seasoning_multiplier: Number(s.seasoningMult.toFixed(4)),
     },
@@ -472,6 +711,12 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: board.filter((r) => !r.on_watchlist).length,
     live_size: live.length,
     global_multiple: Number(peers.global.toFixed(4)),
+    size_bands: {
+      edges_usd: peers.bands.edges,
+      medians: peers.bands.medians.map((m) => Number(m.toFixed(4))) as [number, number, number],
+      adjustments: peers.bands.adjustments.map((a) => Number(a.toFixed(4))) as [number, number, number],
+      samples: peers.bands.samples,
+    },
     rows: board.map((r) => ({
       rank: r.rank,
       slug: r.slug,
@@ -485,7 +730,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       on_watchlist: r.on_watchlist,
       implied_value_usd: r.implied_value_usd,
       peer_multiple: r.model.peer_multiple,
+      category_multiple: r.model.category_multiple,
       peer_sample: r.model.peer_sample,
+      size_band: r.model.size_band,
+      band_adjustment: r.model.band_adjustment,
+      band_sample: r.model.band_sample,
       momentum_multiplier: r.model.momentum_multiplier,
       seasoning_multiplier: r.model.seasoning_multiplier,
       farm_steps: r.farm_steps,

@@ -33,9 +33,11 @@
     ' · ' + R.watchlist_size + ' on the watchlist<br>' + R.early_size + ' more below the ' + fmt$(R.floor_usd) + ' floor';
 
   var m = R.model;
+  var B = R.size_bands;
   $('model-strip').innerHTML =
     '<span class="formula">implied value = TVL × peer multiple × momentum × seasoning</span>' +
     '<span>peer multiple: median market-cap/TVL of tokenised protocols in the same category (global median <b>' + R.global_multiple.toFixed(2) + '×</b>), shrunk toward it on small samples</span>' +
+    '<span>size adjustment: per-$1 prices fall with size — small <b>×' + B.adjustments[0].toFixed(2) + '</b> · mid <b>×' + B.adjustments[1].toFixed(2) + '</b> · large <b>×' + B.adjustments[2].toFixed(2) + '</b> (the tokenised set\u2019s TVL terciles)</span>' +
     '<span>momentum: 7-day TVL change, clamped ' + m.momentum_floor + '%…+' + m.momentum_cap + '% at weight ' + m.momentum_weight + '</span>' +
     '<span>seasoning: ' + m.seasoning_base.toFixed(2) + ' → ' + (m.seasoning_base + m.seasoning_range).toFixed(2) + ' over ' + (m.seasoning_days / 365) + ' years token-free</span>' +
     '<span>model <b>' + esc(R.model_version) + '</b></span>';
@@ -44,6 +46,7 @@
     '<h2>How this board is made</h2><ul>' +
     '<li><b>Coverage.</b> Every protocol on the snapshot\u2019s watchlist is ranked, and so is every other pre-token protocol in the snapshot that is not a wrapped, staked, bridged or versioned product of a token that already trades — ' + R.board_size + ' rows in all. Protocols that already have a token are never ranked; the <i>Already trading</i> view shows them at the market\u2019s own values.</li>' +
     '<li><b>Peer multiple.</b> For each category, the median market-cap/TVL of the snapshot\u2019s own tokenised protocols (ratios winsorised to ' + m.ratio_floor + '–' + m.ratio_cap + '), blended toward the global median with weight n/(n+' + m.shrink_k + ') so a category with one traded peer cannot set its own price. Each row\u2019s detail view shows the multiple it used and the sample behind it.</li>' +
+    '<li><b>Size adjustment.</b> The market does not pay one price per $1 of TVL at every size: among this snapshot\u2019s tokenised protocols, the smallest TVL tercile trades at a median ' + B.medians[0].toFixed(2) + '×, the middle tercile at ' + B.medians[1].toFixed(2) + '× and the largest at ' + B.medians[2].toFixed(2) + '×. A protocol is priced against its own size band (small up to ' + fmt$(B.edges_usd[0]) + ' of TVL, large above ' + fmt$(B.edges_usd[1]) + '): its category multiple is scaled by the band\u2019s median over the global median — ×' + B.adjustments[0].toFixed(2) + ' / ×' + B.adjustments[1].toFixed(2) + ' / ×' + B.adjustments[2].toFixed(2) + ' — clamped to [' + m.band_adj_floor + ', ' + m.band_adj_cap + '] so no band can dominate the category reading. Each row\u2019s detail view shows the two parts separately.</li>' +
     '<li><b>Momentum and seasoning.</b> A protocol growing this week and one that has carried TVL for years without issuing are not the same launch as a shrinking newcomer; the two factors say so, at stated weights, from the snapshot\u2019s own <code>change_7d</code> and <code>listed_at</code>.</li>' +
     '<li><b>Farm plans.</b> Every row carries a plan shaped by its category and sized by its TVL and chains — what to do, what it costs, how long it takes. No plan is a promise: a launch may never come, and the exit step in each plan says when to walk away.</li></ul>';
 
@@ -144,15 +147,17 @@
       '<div class="stat-grid">' +
       '<div class="stat"><div class="k">Implied value</div><div class="v" style="color:var(--teal)">' + fmt$(r.implied_value_usd) + '</div><div class="s">rank #' + r.rank + ' of ' + R.board_size + '</div></div>' +
       '<div class="stat"><div class="k">TVL</div><div class="v">' + fmt$(r.tvl_usd) + '</div><div class="s">7d change ' + fmtPct(r.change_7d) + '</div></div>' +
-      '<div class="stat"><div class="k">Peer multiple</div><div class="v">' + r.peer_multiple.toFixed(2) + '×</div><div class="s">' + (r.peer_sample > 0 ? 'from ' + r.peer_sample + ' tokenised ' + esc(r.category || '') + (r.peer_sample === 1 ? ' peer' : ' peers') : 'category has no tokenised peer: global median') + '</div></div>' +
+      '<div class="stat"><div class="k">Peer multiple</div><div class="v">' + r.peer_multiple.toFixed(2) + '×</div><div class="s">' + (r.peer_sample > 0 ? 'category ' + r.category_multiple.toFixed(2) + '× from ' + r.peer_sample + ' tokenised ' + esc(r.category || '') + (r.peer_sample === 1 ? ' peer' : ' peers') : 'category has no tokenised peer: global median') + ' · size band ' + r.size_band + ' of 3, ×' + r.band_adjustment.toFixed(2) + '</div></div>' +
       '<div class="stat"><div class="k">Token-free for</div><div class="v">' + years + '</div><div class="s">tracked since ' + esc(r.listed_at || '—') + '</div></div>' +
       '</div>' +
       '<div class="detail-cols"><div>' +
       '<h3>How the value is derived</h3>' +
-      factor('Peer multiple', r.peer_multiple, 0, 2, 'What the market pays per $1 of TVL for this kind of protocol, from the snapshot\u2019s own traded protocols.') +
+      factor('Category multiple', r.category_multiple, 0, 2, 'What the market pays per $1 of TVL for ' + esc(r.category || 'this kind of protocol') + ', from the snapshot\u2019s own traded protocols' + (r.peer_sample > 0 ? ' — ' + r.peer_sample + (r.peer_sample === 1 ? ' peer' : ' peers') + ', shrunk toward the global median.' : ' — no tokenised peer in the snapshot, so the global median.') ) +
+      factor('Size adjustment', r.band_adjustment, 0, 2.5, 'This protocol sits in size band ' + r.size_band + ' of 3 by TVL; the band\u2019s ' + r.band_sample + ' tokenised protocols trade at a median ratio that scales the category multiple by this factor, clamped to [' + R.model.band_adj_floor + ', ' + R.model.band_adj_cap + '].') +
+      factor('Peer multiple applied', r.peer_multiple, 0, 2, 'Category multiple × size adjustment — the per-$1 price actually applied to this row.') +
       factor('Momentum', r.momentum_multiplier, 0.7, 1.4, 'Its 7-day TVL change of ' + fmtPct(r.change_7d) + ', clamped and weighted at ' + R.model.momentum_weight + '.') +
       factor('Seasoning', r.seasoning_multiplier, 0.8, 1.2, 'How long it has run with no token: the ramp runs ' + R.model.seasoning_base.toFixed(2) + ' to ' + (R.model.seasoning_base + R.model.seasoning_range).toFixed(2) + ' over four years.') +
-      '<p class="note" style="color:var(--faint);font-size:13px">' + fmt$(r.tvl_usd) + ' × ' + r.peer_multiple.toFixed(2) + ' × ' + r.momentum_multiplier.toFixed(2) + ' × ' + r.seasoning_multiplier.toFixed(2) + ' = ' + fmt$(r.implied_value_usd) + ' implied value if it launched at the peer multiple today.</p>' +
+      '<p class="note" style="color:var(--faint);font-size:13px">' + fmt$(r.tvl_usd) + ' × ' + r.category_multiple.toFixed(2) + ' (category) × ' + r.band_adjustment.toFixed(2) + ' (size) × ' + r.momentum_multiplier.toFixed(2) + ' × ' + r.seasoning_multiplier.toFixed(2) + ' = ' + fmt$(r.implied_value_usd) + ' implied value if it launched at the peer multiple today.</p>' +
       '</div><div>' +
       '<h3>Farm plan — before any launch</h3><ol class="steps">' +
       r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') +
